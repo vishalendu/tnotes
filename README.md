@@ -56,6 +56,7 @@ The binary is platform-specific. Build it on each target OS/CPU you want to use.
 - `#tag` extraction from note bodies.
 - Exact hashtag search.
 - `[[Note Title]]` note links.
+- Link picker while editing with `[[` or `Ctrl+K`.
 - Missing linked notes can be created from the info pane.
 - Backlinks show notes that reference the current note.
 - Keyboard-first controls.
@@ -166,6 +167,7 @@ Behavior:
 Ctrl+N  New note
 Ctrl+S  Save note
 Ctrl+F  Focus search
+Ctrl+K  Insert note links
 Ctrl+L  Focus notes list
 Ctrl+E  Focus editor
 Ctrl+D  Delete note, press twice to confirm

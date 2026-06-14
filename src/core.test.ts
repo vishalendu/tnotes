@@ -12,6 +12,7 @@ import {
   extractTags,
   listProjects,
   loadProjectNotes,
+  rankLinkTitles,
   saveNote,
   searchNotes,
   type Note,
@@ -36,6 +37,11 @@ test("searches by keyword and exact hashtag", () => {
   assert.deepEqual(searchNotes(notes, index, "roadmap").map((n) => n.id), ["1", "2"]);
   assert.deepEqual(searchNotes(notes, index, "#work").map((n) => n.id), ["1"]);
   assert.deepEqual(searchNotes(notes, index, "#work releases").map((n) => n.id), ["1"]);
+});
+
+test("ranks link suggestions case-insensitively", () => {
+  assert.deepEqual(rankLinkTitles(["Meeting Notes", "Roadmap", "Release Roadmap"], "road"), ["Roadmap", "Release Roadmap"]);
+  assert.deepEqual(rankLinkTitles(["Meeting Notes", "Roadmap"], "NOTES"), ["Meeting Notes"]);
 });
 
 test("persists project notes as markdown files", async () => {

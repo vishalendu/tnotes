@@ -10,6 +10,7 @@ import {
   TextareaRenderable,
   TextRenderable,
   type CliRenderer,
+  type KeyEvent,
   type MouseEvent,
   type SelectOption,
 } from "@opentui/core";
@@ -21,6 +22,7 @@ import {
   findBacklinks,
   listProjects,
   loadProjectNotes,
+  rankLinkTitles,
   saveNote,
   searchNotes,
   type Note,
@@ -28,6 +30,7 @@ import {
 } from "./core.js";
 
 type FocusTarget = "project-list" | "project-input" | "search" | "notes" | "tags" | "title" | "body";
+type LinkPickerOption = { type: "note"; title: string } | { type: "create"; title: string };
 
 const colors = {
   bg: "#111318",
@@ -61,7 +64,13 @@ let tagsSelect: SelectRenderable | null = null;
 let infoSelect: SelectRenderable | null = null;
 let titleInput: InputRenderable | null = null;
 let bodyInput: TextareaRenderable | null = null;
+let linkPickerSelect: SelectRenderable | null = null;
 let pendingDeleteId = "";
+let linkPickerOpen = false;
+let linkPickerStart = 0;
+let linkPickerQuery = "";
+let bodyCursorOffset = 0;
+let selectedLinkTitles = new Set<string>();
 
 renderer = await createCliRenderer({
   useMouse: true,
@@ -73,6 +82,13 @@ renderer = await createCliRenderer({
 });
 
 renderer.keyInput.on("keypress", async (key) => {
+  if (key.ctrl && key.name === "k" && current) {
+    openManualLinkPicker();
+    key.stopPropagation();
+    key.preventDefault();
+    return;
+  }
+  if (linkPickerOpen && handleLinkPickerKey(key)) return;
   if (key.ctrl && key.name === "q") quit();
   if (key.ctrl && key.name === "n" && project) await newNote();
   if (key.ctrl && key.name === "s" && current) await persistCurrent();
@@ -315,8 +331,35 @@ function renderApp(): void {
     focusedBackgroundColor: colors.panel,
     textColor: colors.text,
     focusedTextColor: colors.text,
-    onContentChange: () => markDirty(),
+    onContentChange: () => {
+      markDirty();
+      updateLinkPickerFromEditor();
+    },
+    onCursorChange: () => updateLinkPickerFromEditor(),
   });
+  bodyInput.cursorOffset = Math.min(bodyCursorOffset, current?.body.length ?? 0);
+
+  if (linkPickerOpen) {
+    linkPickerSelect = new SelectRenderable(renderer, {
+      id: "link-picker",
+      options: linkPickerOptions(),
+      height: 7,
+      showDescription: true,
+      showScrollIndicator: true,
+      backgroundColor: colors.panel2,
+      focusedBackgroundColor: colors.panel2,
+      selectedBackgroundColor: colors.selected,
+      textColor: colors.text,
+      selectedTextColor: colors.accent,
+      descriptionColor: colors.muted,
+      selectedDescriptionColor: colors.text,
+      onMouseDown: (event) => clickSelect(linkPickerSelect, event, toggleSelectedLink),
+      onMouseScroll: (event) => scrollSelect(linkPickerSelect, event),
+    });
+    linkPickerSelect.on(SelectRenderableEvents.ITEM_SELECTED, () => insertSelectedLinks());
+  } else {
+    linkPickerSelect = null;
+  }
 
   const right = new BoxRenderable(renderer, {
     id: "info",
@@ -363,6 +406,7 @@ function renderApp(): void {
   left.add(tagsSelect);
   editor.add(titleInput);
   editor.add(bodyInput);
+  if (linkPickerSelect) editor.add(linkPickerSelect);
   right.add(infoSelect);
   main.add(left);
   main.add(editor);
@@ -398,6 +442,21 @@ function tagOptions(): SelectOption[] {
   return tags.map((tag) => ({ name: tag, description: "", value: tag }));
 }
 
+function linkPickerOptions(): SelectOption[] {
+  const byTitle = new Map(notes.filter((note) => note.id !== current?.id).map((note) => [note.title, note]));
+  const matches = rankLinkTitles([...byTitle.keys()], linkPickerQuery).map((title) => byTitle.get(title)).filter((note) => note !== undefined);
+
+  if (matches.length === 0 && linkPickerQuery.trim()) {
+    return [{ name: `Create "${linkPickerQuery.trim()}"`, description: "missing link", value: { type: "create", title: linkPickerQuery.trim() } }];
+  }
+
+  return matches.map((note) => ({
+    name: `${selectedLinkTitles.has(note.title) ? "[x]" : "[ ]"} ${note.title}`,
+    description: note.tags.join(" ") || note.updatedAt.slice(0, 10),
+    value: { type: "note", title: note.title },
+  }));
+}
+
 async function openSelectedNote(): Promise<void> {
   const option = notesSelect?.getSelectedOption();
   if (option) await openNoteById(String(option.value));
@@ -406,6 +465,7 @@ async function openSelectedNote(): Promise<void> {
 async function openNoteById(id: string): Promise<void> {
   if (dirty) await persistCurrent();
   current = notes.find((note) => note.id === id) ?? current;
+  bodyCursorOffset = 0;
   dirty = false;
   focusTarget = "body";
   renderApp();
@@ -427,6 +487,7 @@ async function newNote(): Promise<void> {
   if (dirty) await persistCurrent();
   const title = `Untitled ${notes.length + 1}`;
   current = await createNote(project, title);
+  bodyCursorOffset = 0;
   notes = [current, ...notes];
   index = buildSearchIndex(notes);
   refreshFilteredNotes();
@@ -440,6 +501,7 @@ async function persistCurrent(): Promise<void> {
   if (!current) return;
   current.title = titleInput?.value.trim() || current.title || "Untitled";
   current.body = bodyInput?.plainText ?? current.body;
+  bodyCursorOffset = bodyInput?.cursorOffset ?? 0;
   current = await saveNote(current);
   notes = notes.map((note) => (note.id === current?.id ? current : note));
   index = buildSearchIndex(notes);
@@ -473,6 +535,120 @@ function markDirty(): void {
   if (!current) return;
   dirty = true;
   status = "Unsaved changes";
+}
+
+function openManualLinkPicker(): void {
+  if (!bodyInput) return;
+  const active = activeLinkAtCursor();
+  if (!active) bodyInput.insertText("[[");
+  updateLinkPickerFromEditor(true);
+}
+
+function updateLinkPickerFromEditor(force = false): void {
+  if (!bodyInput || !current) return;
+  const active = activeLinkAtCursor();
+  if (!active) {
+    if (linkPickerOpen && !force) closeLinkPicker();
+    return;
+  }
+
+  linkPickerOpen = true;
+  linkPickerStart = active.start;
+  linkPickerQuery = active.query;
+  if (linkPickerSelect) {
+    linkPickerSelect.options = linkPickerOptions();
+    renderer.requestRender();
+  } else {
+    current.body = bodyInput.plainText;
+    bodyCursorOffset = bodyInput.cursorOffset;
+    renderApp();
+  }
+}
+
+function activeLinkAtCursor(): { start: number; query: string } | null {
+  if (!bodyInput) return null;
+  const cursor = bodyInput.cursorOffset;
+  const beforeCursor = bodyInput.plainText.slice(0, cursor);
+  const start = beforeCursor.lastIndexOf("[[");
+  if (start === -1 || beforeCursor.slice(start + 2).includes("]")) return null;
+  const query = beforeCursor.slice(start + 2);
+  if (query.includes("\n")) return null;
+  return { start, query };
+}
+
+function handleLinkPickerKey(key: KeyEvent): boolean {
+  if (key.name === "escape") {
+    closeLinkPicker();
+    key.stopPropagation();
+    key.preventDefault();
+    return true;
+  }
+  if (key.name === "up") {
+    linkPickerSelect?.moveUp();
+    key.stopPropagation();
+    key.preventDefault();
+    return true;
+  }
+  if (key.name === "down") {
+    linkPickerSelect?.moveDown();
+    key.stopPropagation();
+    key.preventDefault();
+    return true;
+  }
+  if (key.name === "space" || key.sequence === " ") {
+    toggleSelectedLink();
+    key.stopPropagation();
+    key.preventDefault();
+    return true;
+  }
+  if (key.name === "return" || key.name === "enter") {
+    insertSelectedLinks();
+    key.stopPropagation();
+    key.preventDefault();
+    return true;
+  }
+  return false;
+}
+
+function toggleSelectedLink(): void {
+  const option = linkPickerSelect?.getSelectedOption();
+  const value = option?.value as LinkPickerOption | undefined;
+  if (!value) return;
+  if (value.type === "create") {
+    selectedLinkTitles = new Set([value.title]);
+  } else if (selectedLinkTitles.has(value.title)) {
+    selectedLinkTitles.delete(value.title);
+  } else {
+    selectedLinkTitles.add(value.title);
+  }
+  if (linkPickerSelect) linkPickerSelect.options = linkPickerOptions();
+  renderer.requestRender();
+}
+
+function insertSelectedLinks(): void {
+  if (!bodyInput) return;
+  const option = linkPickerSelect?.getSelectedOption();
+  const value = option?.value as LinkPickerOption | undefined;
+  const titles = selectedLinkTitles.size ? [...selectedLinkTitles] : value ? [value.title] : [];
+  if (titles.length === 0) return;
+
+  const end = bodyInput.cursorOffset;
+  bodyInput.setSelection(linkPickerStart, end);
+  bodyInput.insertText(titles.map((title) => `[[${title}]]`).join(" "));
+  selectedLinkTitles.clear();
+  closeLinkPicker();
+  markDirty();
+}
+
+function closeLinkPicker(): void {
+  if (!linkPickerOpen) return;
+  linkPickerOpen = false;
+  linkPickerQuery = "";
+  selectedLinkTitles.clear();
+  if (bodyInput && current) current.body = bodyInput.plainText;
+  bodyCursorOffset = bodyInput?.cursorOffset ?? 0;
+  focusTarget = "body";
+  renderApp();
 }
 
 function infoOptions(): SelectOption[] {
@@ -524,6 +700,7 @@ function footerText(): string {
     "Ctrl+N New",
     "Ctrl+S Save",
     "Ctrl+F Search",
+    "Ctrl+K Link",
     "Ctrl+L Notes",
     "Ctrl+E Editor",
     "Ctrl+D Delete",
