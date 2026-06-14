@@ -71,6 +71,19 @@ export function searchNotes(notes: Note[], index: SearchIndex, query: string): N
   return notes.filter((note) => ids?.has(note.id));
 }
 
+export function rankLinkTitles(titles: string[], query: string): string[] {
+  const needle = query.trim().toLowerCase();
+  return titles
+    .filter((title) => !needle || title.toLowerCase().includes(needle))
+    .sort((a, b) => {
+      const aTitle = a.toLowerCase();
+      const bTitle = b.toLowerCase();
+      const aPrefix = needle && aTitle.startsWith(needle) ? 0 : 1;
+      const bPrefix = needle && bTitle.startsWith(needle) ? 0 : 1;
+      return aPrefix - bPrefix || aTitle.localeCompare(bTitle);
+    });
+}
+
 export async function ensureRoot(root = notesRoot()): Promise<void> {
   await mkdir(root, { recursive: true });
 }
