@@ -1,0 +1,22 @@
+{
+  "name": "tnotes",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "tnotes": "./bin/tnotes"
+  },
+  "scripts": {
+    "build": "tsc",
+    "build:binary": "npm run build && mkdir -p build && bun build --compile --target=bun --outfile=build/tnotes src/index.ts",
+    "start": "npm run build && bun dist/index.js",
+    "start:node": "node --permission '--allow-fs-read=*' '--allow-fs-write=*' --experimental-ffi --allow-ffi dist/index.js",
+    "test": "npm run build && node --test dist/core.test.js"
+  },
+  "dependencies": {
+    "@opentui/core": "^0.3.2"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.2",
+    "typescript": "^5.9.3"
+  }
+}
